@@ -62,13 +62,16 @@ kbd{background:#2b303c;border:1px solid #444b5c;border-radius:3px;padding:0 4px;
         <button id="bWave" class="act primary">Start</button>
         <button id="bSpeed" class="act" title="Game speed (F)">1×</button>
         <button id="bPause" class="act" title="Pause (P)">Pause</button>
+        <button id="bSound" class="act" title="Sound effects (M)"></button>
+        <button id="bMusic" class="act" title="Music (N)"></button>
       </div>
       <div id="next"></div>
     </div>
     <div class="box help">
       <kbd>1</kbd>–<kbd>6</kbd> pick tower · <kbd>Shift</kbd>+click keeps building<br>
       <kbd>U</kbd> upgrade · <kbd>S</kbd> sell · <kbd>T</kbd> targeting<br>
-      <kbd>Space</kbd> next wave · <kbd>Esc</kbd>/right-click cancel
+      <kbd>Space</kbd> next wave · <kbd>Esc</kbd>/right-click cancel<br>
+      <kbd>P</kbd> pause · <kbd>F</kbd> speed · <kbd>M</kbd> sound · <kbd>N</kbd> music
     </div>
   </div>
 </div>
@@ -197,35 +200,118 @@ function say(x,y,t,c='#f2c14e'){S.texts.push({x,y,t,c,life:1});}
 const key=(x,y)=>x+','+y;
 function canBuild(gx,gy){const k=key(gx,gy);return gx>=0&&gx<COLS&&gy>=0&&gy<ROWS&&!PATH.has(k)&&!ROCKS.has(k)&&!S.grid.has(k);}
 
+
+/* ---------- audio (all synthesized with Web Audio) ---------- */
+const AUDIO=(()=>{
+  let ac=null,sfx,mus,noiseBuf,nextT=0,step=0;const last={};
+  const st={sound:localStorage.getItem('rbSound')!=='0',music:localStorage.getItem('rbMusic')!=='0'};
+  const mtof=m=>440*2**((m-69)/12);
+  function init(){
+    if(ac){if(ac.state==='suspended')ac.resume();return;}
+    const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+    ac=new AC();
+    const comp=ac.createDynamicsCompressor();comp.threshold.value=-18;comp.ratio.value=6;comp.connect(ac.destination);
+    const master=ac.createGain();master.gain.value=.7;master.connect(comp);
+    sfx=ac.createGain();sfx.gain.value=st.sound?1:0;sfx.connect(master);
+    mus=ac.createGain();mus.gain.value=0;mus.connect(master);
+    noiseBuf=ac.createBuffer(1,ac.sampleRate,ac.sampleRate);
+    const d=noiseBuf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+    setInterval(schedule,100);
+  }
+  function tone({type='square',f=440,f2=0,t=.1,v=.2,a=.005,delay=0,dest=sfx}){
+    const now=ac.currentTime+Math.max(0,delay),o=ac.createOscillator(),g=ac.createGain();
+    o.type=type;o.frequency.setValueAtTime(f,now);if(f2)o.frequency.exponentialRampToValueAtTime(f2,now+t);
+    g.gain.setValueAtTime(.0001,now);g.gain.linearRampToValueAtTime(v,now+a);g.gain.exponentialRampToValueAtTime(.0001,now+t);
+    o.connect(g);g.connect(dest);o.start(now);o.stop(now+t+.05);
+  }
+  function noise({t=.2,v=.3,f=1000,f2=0,q=1,type='lowpass',delay=0}){
+    const now=ac.currentTime+delay,src=ac.createBufferSource(),fl=ac.createBiquadFilter(),g=ac.createGain();
+    src.buffer=noiseBuf;fl.type=type;fl.frequency.setValueAtTime(f,now);if(f2)fl.frequency.exponentialRampToValueAtTime(f2,now+t);fl.Q.value=q;
+    g.gain.setValueAtTime(.0001,now);g.gain.linearRampToValueAtTime(v,now+.005);g.gain.exponentialRampToValueAtTime(.0001,now+t);
+    src.connect(fl);fl.connect(g);g.connect(sfx);src.start(now,Math.random()*.5);src.stop(now+t+.05);
+  }
+  const notes=(list,type,v,len,gap)=>list.forEach((m,i)=>tone({type,f:mtof(m),t:len,v,delay:i*gap}));
+  const DEFS={
+    arrow:   ()=>{tone({type:'triangle',f:1100,f2:380,t:.07,v:.1});noise({t:.04,v:.06,f:5000,type:'highpass'});},
+    cannon:  ()=>{tone({type:'sine',f:170,f2:55,t:.16,v:.3});noise({t:.08,v:.12,f:900});},
+    boom:    ()=>{noise({t:.35,v:.3,f:1400,f2:110});tone({type:'sine',f:95,f2:38,t:.28,v:.3});},
+    frost:   ()=>{tone({type:'sine',f:1900,f2:2800,t:.12,v:.07});tone({type:'sine',f:2600,f2:3400,t:.1,v:.045,delay:.03});},
+    flame:   ()=>{noise({t:.22,v:.14,f:500,f2:1800,q:.9,type:'bandpass'});},
+    fireburst:()=>{noise({t:.3,v:.2,f:1800,f2:250});tone({type:'sine',f:140,f2:60,t:.2,v:.12});},
+    storm:   ()=>{noise({t:.16,v:.2,f:2800,type:'highpass'});tone({type:'sawtooth',f:140,f2:55,t:.14,v:.1});tone({type:'square',f:1700,f2:350,t:.07,v:.04});},
+    venom:   ()=>{tone({type:'sine',f:520,f2:170,t:.1,v:.11});tone({type:'sine',f:280,f2:850,t:.06,v:.05,delay:.05});},
+    kill:    ()=>notes([88,93],'square',.05,.06,.05),
+    bosskill:()=>{noise({t:.8,v:.35,f:2000,f2:80});notes([72,76,79,84],'triangle',.16,.18,.08);},
+    leak:    ()=>{tone({type:'sawtooth',f:330,f2:95,t:.35,v:.16});tone({type:'square',f:110,t:.25,v:.08,delay:.05});},
+    build:   ()=>{noise({t:.07,v:.18,f:600});notes([57,64],'triangle',.18,.1,.06);},
+    upgrade: ()=>notes([72,76,79,84],'triangle',.13,.12,.055),
+    sell:    ()=>notes([83,79,76],'square',.06,.08,.05),
+    coin:    ()=>notes([88,93,100],'square',.05,.07,.05),
+    error:   ()=>{tone({type:'square',f:150,t:.07,v:.08});tone({type:'square',f:120,t:.09,v:.08,delay:.09});},
+    wave:    ()=>{tone({type:'sawtooth',f:mtof(50),t:.45,v:.1,a:.05});tone({type:'sawtooth',f:mtof(57),t:.5,v:.09,a:.05,delay:.18});},
+    boss:    ()=>{tone({type:'sawtooth',f:mtof(38),t:1.3,v:.16,a:.2});tone({type:'sawtooth',f:mtof(39),t:1.3,v:.12,a:.2});noise({t:1,v:.1,f:300,f2:80});},
+    win:     ()=>notes([60,64,67,72,76,79,84],'triangle',.16,.3,.11),
+    lose:    ()=>notes([64,63,62,61,52],'sawtooth',.1,.35,.22),
+  };
+  function play(name,gap=.045){
+    if(!ac||!st.sound||ac.state!=='running')return;
+    const now=ac.currentTime;if(last[name]&&now-last[name]<gap)return;last[name]=now;DEFS[name]();
+  }
+  // background music: a soft arpeggio over a slow minor progression
+  const CHORDS=[[57,60,64],[53,57,60],[48,52,55],[52,55,59]],ARP=[0,1,2,1,0,2,1,2],SP=60/92/2;
+  function schedule(){
+    if(!ac||ac.state!=='running')return;
+    if(nextT<ac.currentTime)nextT=ac.currentTime+.05;
+    while(nextT<ac.currentTime+.35){
+      const ch=CHORDS[Math.floor(step/16)%4],s=step%8,delay=nextT-ac.currentTime;
+      if(step%8===0)tone({type:'sine',f:mtof(ch[0]-12),t:SP*7,v:.5,a:.02,delay,dest:mus});
+      tone({type:'triangle',f:mtof(ch[ARP[s]]+12),t:SP*1.6,v:.16,a:.01,delay,dest:mus});
+      if(step%16===12)tone({type:'sine',f:mtof(ch[2]+24),t:SP*3,v:.06,a:.05,delay,dest:mus});
+      nextT+=SP;step++;
+    }
+  }
+  function update(playing){
+    if(!ac)return;
+    const target=st.music&&playing?.16:0;
+    if(Math.abs(mus.gain.value-target)>.001)mus.gain.setTargetAtTime(target,ac.currentTime,.4);
+  }
+  function toggle(which){
+    st[which]=!st[which];localStorage.setItem(which==='sound'?'rbSound':'rbMusic',st[which]?'1':'0');
+    if(ac&&which==='sound')sfx.gain.setTargetAtTime(st.sound?1:0,ac.currentTime,.02);
+  }
+  return{init,play,update,toggle,st,get state(){return ac?ac.state:'off'},names:Object.keys(DEFS)};
+})();
+const play=(n,g)=>AUDIO.play(n,g);
+
 /* ---------- actions ---------- */
 function tryBuild(type,gx,gy){
   if(!canBuild(gx,gy))return false;
   const d=TOWERS[type],x=(gx+.5)*TILE,y=(gy+.5)*TILE;
-  if(S.gold<d.cost){say(x,y-10,'Not enough gold','#ff8a92');return false;}
+  if(S.gold<d.cost){say(x,y-10,'Not enough gold','#ff8a92');play('error');return false;}
   const t={id:++uid,type,gx,gy,x,y,lvl:1,cd:0,ang:-Math.PI/2,spent:d.cost,mode:0,kills:0,dmgDone:0,kick:0};
-  S.gold-=d.cost;S.towers.push(t);S.grid.set(key(gx,gy),t);
+  S.gold-=d.cost;S.towers.push(t);S.grid.set(key(gx,gy),t);play('build');
   ring(x,y,18,'#ffffff',.3);say(x,y-12,'-'+d.cost);
   return true;
 }
 function upgrade(t){
   if(!t||t.lvl>=MAXLVL||S.over)return;const c=upCost(t);
-  if(S.gold<c){say(t.x,t.y-14,'Not enough gold','#ff8a92');return;}
-  S.gold-=c;t.spent+=c;t.lvl++;ring(t.x,t.y,22,'#f2c14e',.4);burst(t.x,t.y,'#f2c14e',10,60,2,.5);say(t.x,t.y-14,'-'+c);
+  if(S.gold<c){say(t.x,t.y-14,'Not enough gold','#ff8a92');play('error');return;}
+  S.gold-=c;t.spent+=c;t.lvl++;play('upgrade');ring(t.x,t.y,22,'#f2c14e',.4);burst(t.x,t.y,'#f2c14e',10,60,2,.5);say(t.x,t.y-14,'-'+c);
 }
 function sell(t){
   if(!t||S.over)return;const v=sellVal(t);
-  S.gold+=v;S.towers=S.towers.filter(o=>o!==t);S.grid.delete(key(t.gx,t.gy));
+  S.gold+=v;play('sell');S.towers=S.towers.filter(o=>o!==t);S.grid.delete(key(t.gx,t.gy));
   burst(t.x,t.y,'#bbb',12,70,2.5,.5);say(t.x,t.y-12,'+'+v);
   if(S.selected===t)S.selected=null;
 }
 function cycleMode(t){if(t)t.mode=(t.mode+1)%MODES.length;}
 function callWave(){
   if(S.over||S.wave>=WAVES.length)return;
-  if(S.started){const bonus=Math.floor(S.waveTimer);if(bonus>0){S.gold+=bonus;S.score+=bonus*5;say(W/2,40,`Early call +${bonus} gold`);}}
+  if(S.started){const bonus=Math.floor(S.waveTimer);if(bonus>0){S.gold+=bonus;S.score+=bonus*5;say(W/2,40,`Early call +${bonus} gold`);play('coin');}}
   S.started=true;S.wave++;
   const w=waveInfo(S.wave);
   for(let i=0;i<w.count;i++)S.queue.push({type:w.type,hp:w.hp,bounty:w.bounty,t:i*w.gap});
-  S.waveTimer=S.wave<WAVES.length?(w.d.boss?32:24):0;
+  S.waveTimer=S.wave<WAVES.length?(w.d.boss?32:24):0;play(w.d.boss?'boss':'wave');
 }
 
 /* ---------- combat ---------- */
@@ -237,7 +323,7 @@ function hurt(e,amt,type,src){
   if(e.hp<=1e-4)kill(e,src);
 }
 function kill(e,src){
-  e.dead=true;S.gold+=e.bounty;S.score+=e.bounty*10;if(src)src.kills++;
+  e.dead=true;S.gold+=e.bounty;S.score+=e.bounty*10;if(src)src.kills++;play(e.def.boss?'bosskill':'kill',.06);
   burst(e.x,e.y,e.def.color,e.def.boss?30:10,e.def.boss?140:90,e.def.boss?3.5:2.5,.6);
   say(e.x,e.y-10,'+'+e.bounty);
 }
@@ -261,11 +347,11 @@ function fire(t,e,st){
       for(const o of S.enemies){if(o.dead||hit.includes(o))continue;const dd=(o.x-cur.x)**2+(o.y-cur.y)**2;if(dd<nd){nd=dd;nb=o;}}
       if(!nb)break;hit.push(nb);cur=nb;
     }
-    S.fx.push({k:'z',pts:[{x:t.x,y:t.y-8},...hit.map(o=>({x:o.x,y:o.y-(o.def.fly?6:0)}))],life:.18,max:.18});
+    play('storm',.06);S.fx.push({k:'z',pts:[{x:t.x,y:t.y-8},...hit.map(o=>({x:o.x,y:o.y-(o.def.fly?6:0)}))],life:.18,max:.18});
     hit.forEach((o,i)=>hurt(o,st.dmg*.85**i,'shock',t));
     return;
   }
-  const sp=TOWERS[t.type].shot;
+  play(t.type,t.type==='arrow'?.07:.05);const sp=TOWERS[t.type].shot;
   S.shots.push({type:t.type,x:t.x+Math.cos(t.ang)*12,y:t.y+Math.sin(t.ang)*12-1,target:e,tx:e.x,ty:e.y,sp,st,src:t,vx:0,vy:0});
 }
 function impact(s){
@@ -279,7 +365,7 @@ function impact(s){
         hurt(o,st.dmg,TOWERS[s.type].type,src);
         if(fire&&!o.dead){o.burn=Math.max(o.burnT>0?o.burn:0,st.burn);o.burnT=st.burnT;o.burnSrc=src;}
       }
-      ring(s.tx,s.ty,st.splash,fire?'#ff9b4a':'#e8e0d0',.3);
+      ring(s.tx,s.ty,st.splash,fire?'#ff9b4a':'#e8e0d0',.3);play(fire?'fireburst':'boom',.07);
       burst(s.tx,s.ty,fire?'#ff8a3a':'#9a9086',fire?14:10,fire?90:110,2.5,.45);
       break;}
     default:{
@@ -317,7 +403,7 @@ function update(dt){
     if(dx||dy)e.ang=Math.atan2(dy,dx);
     e.x=p.x;e.y=p.y;e.prog=e.d/e.len;
     if(e.d>=e.len){
-      e.dead=true;const loss=e.def.boss?5:1;S.lives=Math.max(0,S.lives-loss);
+      e.dead=true;const loss=e.def.boss?5:1;play('leak',.1);S.lives=Math.max(0,S.lives-loss);
       say(W-40,e.y-14,'-'+loss+(loss>1?' lives':' life'),'#ff6b74');
       if(S.lives<=0)endGame(false);
     }
@@ -350,7 +436,7 @@ function update(dt){
 function endGame(won){
   if(S.over)return;
   S.over=true;S.won=won;S.placing=null;S.selected=null;
-  if(won)S.score+=S.lives*100;
+  if(won)S.score+=S.lives*100;play(won?'win':'lose');
   if(S.score>best){best=S.score;localStorage.setItem('runeBastionBest',best);}
 }
 
@@ -546,7 +632,7 @@ function renderUI(){
   for(const b of tbox.children){b.classList.toggle('sel',S.placing===b.dataset.type);b.classList.toggle('poor',S.gold<TOWERS[b.dataset.type].cost);}
   const bw=$('bWave');bw.disabled=S.over||S.wave>=WAVES.length;
   bw.textContent=!S.started?'Start (Space)':S.waveTimer>=1?`Next wave +${Math.floor(S.waveTimer)}g`:'Next wave';
-  $('bSpeed').textContent=speed+'×';$('bPause').textContent=S.paused?'Resume':'Pause';
+  $('bSpeed').textContent=speed+'×';$('bSound').textContent=AUDIO.st.sound?'Sound on':'Sound off';$('bMusic').textContent=AUDIO.st.music?'Music on':'Music off';$('bPause').textContent=S.paused?'Resume':'Pause';
   let n='';
   if(S.wave<WAVES.length){
     const w=waveInfo(S.wave+1);
@@ -558,6 +644,9 @@ function renderUI(){
 $('bWave').onclick=()=>callWave();
 $('bSpeed').onclick=()=>{speed=speed%3+1;};
 $('bPause').onclick=()=>{if(!S.over)S.paused=!S.paused;};
+$('bSound').onclick=()=>AUDIO.toggle('sound');
+$('bMusic').onclick=()=>AUDIO.toggle('music');
+for(const ev of ['pointerdown','keydown'])window.addEventListener(ev,()=>AUDIO.init(),true);
 
 function cellOf(ev){const r=cv.getBoundingClientRect(),x=(ev.clientX-r.left)*W/r.width,y=(ev.clientY-r.top)*H/r.height;return{gx:Math.floor(x/TILE),gy:Math.floor(y/TILE)};}
 cv.addEventListener('mousemove',ev=>{S.hover=cellOf(ev);});
@@ -568,6 +657,7 @@ cv.addEventListener('mousedown',ev=>{
   const {gx,gy}=cellOf(ev),t=S.grid.get(key(gx,gy));
   if(S.placing){
     if(t){S.selected=t;S.placing=null;return;}
+    if(!canBuild(gx,gy)){play('error');return;}
     if(tryBuild(S.placing,gx,gy)&&!ev.shiftKey)S.placing=null;
     return;
   }
@@ -585,6 +675,8 @@ window.addEventListener('keydown',ev=>{
     case 't':cycleMode(S.selected);break;
     case 'p':if(!S.over)S.paused=!S.paused;break;
     case 'f':speed=speed%3+1;break;
+    case 'm':AUDIO.toggle('sound');break;
+    case 'n':AUDIO.toggle('music');break;
     case 'r':if(S.over)reset();break;
   }
 });
@@ -594,6 +686,7 @@ function frame(now){
   const dt=Math.min(.05,(now-last)/1000);last=now;
   if(!S.paused&&!S.over)for(let i=0;i<speed;i++)update(dt);
   else if(S.over){S.time+=dt;}
+  AUDIO.update(S.started&&!S.paused&&!S.over);
   draw();renderUI();requestAnimationFrame(frame);
 }
 reset();requestAnimationFrame(frame);
